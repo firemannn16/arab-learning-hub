@@ -1132,6 +1132,9 @@
       padding: 30px;
       max-width: 400px;
       width: 100%;
+      max-height: calc(100vh - 40px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       text-align: center;
       animation: slideUp 0.3s ease;
     }
@@ -1266,6 +1269,26 @@
 
     .modal-btn-danger:hover {
       background: #fecaca;
+    }
+
+    .modal-btn:disabled,
+    .modal-btn:disabled:hover {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+
+    .timers-mode-hint {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #6b7280;
+      text-align: center;
+      margin: -4px 0 4px;
+    }
+
+    body.dark-theme .timers-mode-hint {
+      color: #9ca3af;
     }
 
     /* Стикеры рядом с таймером */
@@ -3197,6 +3220,7 @@
       if (timersWasRunning) {
         isPaused = true;
         renderLearnPauseBtn();
+        renderTestPauseBtn();
       }
 
       showModal('timers');
@@ -3204,9 +3228,16 @@
       const testInput = document.getElementById('testIntervalInput');
       const ok = document.getElementById('timersOk');
       const cancel = document.getElementById('timersCancel');
+      const switchMode = document.getElementById('timersSwitchModeBtn');
       if (!learnInput || !testInput) return;
       if (ok) ok.addEventListener('click', () => applyTimersModal(learnInput.value, testInput.value));
       if (cancel) cancel.addEventListener('click', closeTimersModal);
+      if (switchMode) {
+        switchMode.addEventListener('click', () => {
+          if (learnMode === 'learn') switchToTestFromLearn();
+          else returnToLearningFromTest();
+        });
+      }
       setTimeout(() => learnInput.focus(), 0);
     }
 
@@ -3244,6 +3275,7 @@
         timersWasRunning = false;
         isPaused = false;
         renderLearnPauseBtn();
+        renderTestPauseBtn();
       }
     }
 
@@ -3419,6 +3451,13 @@
       btn.title = isPaused ? 'Продолжить' : 'Пауза';
     }
 
+    function renderTestPauseBtn() {
+      const btn = document.getElementById('testPauseBtn');
+      if (!btn) return;
+      btn.innerHTML = isPaused ? '⏯️' : '⏸️';
+      btn.title = isPaused ? 'Продолжить' : 'Пауза';
+    }
+
     function togglePause() {
       isPaused = !isPaused;
       renderLearnPauseBtn();
@@ -3461,6 +3500,9 @@
       forgottenWords = [];
       knownCount = 0;
       forgotCount = 0;
+      testWordAnswered = false;
+      renderLearnPauseBtn();
+      renderTestPauseBtn();
       
       // Показать режим проверки
       document.getElementById('learnInputSection').style.display = 'none';
@@ -3514,9 +3556,7 @@
     // Пауза в тесте
     function toggleTestPause() {
       isPaused = !isPaused;
-      const btn = document.getElementById('testPauseBtn');
-      btn.innerHTML = isPaused ? '⏯️' : '⏸️';
-      btn.title = isPaused ? 'Продолжить' : 'Пауза';
+      renderTestPauseBtn();
       saveSession();
     }
 
@@ -3601,6 +3641,97 @@
       showModal('testFinished');
     }
 
+    // Слова, которые останутся для заучивания после проверки:
+    // отвеченные «знаю» убираются, «не знаю» и неотвеченные возвращаются.
+    // Сравниваем по ключу, а не по ссылке: после восстановления сессии из
+    // localStorage забытые слова — отдельные объекты.
+    function collectRemainingAfterTest() {
+      if (learnMode !== 'test') return learnWords.slice();
+      const pending = new Map();
+      (forgottenWords || []).forEach(w => {
+        if (!w) return;
+        const k = learnWordKey(w);
+        pending.set(k, (pending.get(k) || 0) + 1);
+      });
+      const end = Math.min(learnWords.length, currentWordIndex + (testWordAnswered ? 1 : 0));
+      const remaining = [];
+      for (let i = 0; i < end; i++) {
+        const w = learnWords[i];
+        const k = learnWordKey(w);
+        const n = pending.get(k) || 0;
+        if (n > 0) {
+          remaining.push(w);
+          if (n === 1) pending.delete(k); else pending.set(k, n - 1);
+        }
+      }
+      for (let i = end; i < learnWords.length; i++) remaining.push(learnWords[i]);
+      return remaining;
+    }
+
+    // Запустить заучивание с готовым списком слов (возврат из проверки).
+    function startLearningWithWords(words) {
+      if (!Array.isArray(words) || words.length === 0) return false;
+      unlockAudio();
+      if (!selectedTime || selectedTime < 1) {
+        const saved = loadTimerPreference();
+        selectedTime = saved > 0 ? saved : 15;
+      }
+
+      learnWords = words.slice();
+      currentWordIndex = 0;
+      learnMode = 'learn';
+      isPaused = false;
+      forgottenWords = [];
+      knownCount = 0;
+      forgotCount = 0;
+      testWordAnswered = false;
+
+      document.getElementById('learnInputSection').style.display = 'none';
+      document.getElementById('learnModeSection').style.display = 'block';
+      document.getElementById('testModeSection').style.display = 'none';
+      document.getElementById('exitLearnBtn').style.display = 'flex';
+      renderLearnPauseBtn();
+      renderTestPauseBtn();
+
+      showCurrentWord();
+      startTimer();
+      saveSession();
+      return true;
+    }
+
+    // Переход из заучивания в проверку через окно настроек ⚙️.
+    // Проверяются все слова текущей сессии, а не только пройденные.
+    function switchToTestFromLearn() {
+      if (learnMode !== 'learn') return false;
+      if (!learnWords || learnWords.length === 0) {
+        showToast('Сначала начните заучивание');
+        return false;
+      }
+      if (currentWordIndex < 1) {
+        showToast('Сначала пройдите хотя бы одно слово');
+        return false;
+      }
+      closeTimersModal();
+      startTest();
+      return true;
+    }
+
+    // Возврат из проверки в заучивание через окно настроек ⚙️.
+    function returnToLearningFromTest() {
+      if (learnMode !== 'test') return false;
+      const remaining = collectRemainingAfterTest();
+      closeTimersModal();
+      if (remaining.length === 0) {
+        clearSession();
+        resetLearning();
+        showToast('Все слова проверены на «знаю» — колода пуста');
+        return false;
+      }
+      startLearningWithWords(remaining);
+      showToast('Возврат к заучиванию: слов ' + remaining.length);
+      return true;
+    }
+
     // ========== МОДАЛЬНЫЕ ОКНА ==========
 
     function showModal(type) {
@@ -3650,6 +3781,30 @@
           </div>
         `;
       } else if (type === 'timers') {
+        const canSwitchToTest = learnMode === 'test' || currentWordIndex >= 1;
+        const remainingAfterTest = learnMode === 'test' ? collectRemainingAfterTest().length : 0;
+        const modeSwitchHtml = learnMode === 'learn'
+          ? `
+            <button class="modal-btn modal-btn-primary" id="timersSwitchModeBtn"
+              ${canSwitchToTest ? '' : 'disabled'}
+              title="${canSwitchToTest ? 'Проверить все слова текущей сессии' : 'Сначала пройдите хотя бы одно слово'}">
+              ✅ Перейти к проверке
+            </button>
+            <div class="timers-mode-hint">
+              ${canSwitchToTest
+                ? `Проверка пройдёт по всем словам сессии (${learnWords.length})`
+                : 'Доступно после первого пройденного слова'}
+            </div>
+          `
+          : `
+            <button class="modal-btn modal-btn-primary" id="timersSwitchModeBtn"
+              title="Слова «знаю» уйдут из колоды, «не знаю» и неотвеченные вернутся">
+              📚 Вернуться к заучиванию
+            </button>
+            <div class="timers-mode-hint">
+              Слова «знаю» уйдут из колоды, «не знаю» и неотвеченные вернутся в заучивание${remainingAfterTest ? ` · останется: ${remainingAfterTest}` : ''}
+            </div>
+          `;
         html = `
           <div class="modal-icon">⚙️</div>
           <div class="modal-title">Таймеры</div>
@@ -3672,6 +3827,7 @@
             </div>
           </div>
           <div class="modal-buttons">
+            ${modeSwitchHtml}
             <button class="modal-btn modal-btn-secondary" id="copyLearnWordsBtn" onclick="copyLearnWords(this)">
               📋 Копировать все слова (${learnWords.length})
             </button>
@@ -3709,10 +3865,10 @@
             </div>
           </div>
           ${forgottenWords.length > 0 ? `
-            <div class="modal-text">Забытые слова будут отправлены на повторное заучивание</div>
+            <div class="modal-text">Слова, отвеченные «знаю», убраны из колоды. «Не знаю» и неотвеченные вернутся в заучивание</div>
             <div class="modal-buttons">
               <button class="modal-btn modal-btn-primary" onclick="learnForgottenWords()">
-                📚 Заучить забытые (${forgottenWords.length})
+                📚 Вернуться к заучиванию (${forgottenWords.length})
               </button>
               <button class="modal-btn modal-btn-danger" onclick="closeModalAndReset()">
                 ❌ Завершить
@@ -3813,20 +3969,15 @@
 
     function learnForgottenWords() {
       closeModal();
-      unlockAudio();
-      learnWords = [...forgottenWords];
-      shuffleArray(learnWords);
-      forgottenWords = [];
-      currentWordIndex = 0;
-      learnMode = 'learn';
-      document.getElementById('learnModeSection').style.display = 'block';
-      document.getElementById('testModeSection').style.display = 'none';
-      document.getElementById('exitLearnBtn').style.display = 'flex';
-      
-      
-      showCurrentWord();
-      startTimer();
-      saveSession();
+      const remaining = collectRemainingAfterTest();
+      if (remaining.length === 0) {
+        clearSession();
+        resetLearning();
+        showToast('Все слова проверены на «знаю» — колода пуста');
+        return;
+      }
+      startLearningWithWords(remaining);
+      showToast('Возврат к заучиванию: слов ' + remaining.length);
     }
 
     // Сброс заучивания
@@ -3838,9 +3989,11 @@
       
       learnWords = [];
       currentWordIndex = 0;
+      learnMode = 'learn';
       forgottenWords = [];
       knownCount = 0;
       forgotCount = 0;
+      testWordAnswered = false;
       isPaused = false;
       
       document.getElementById('learnInputSection').style.display = 'block';
